@@ -335,6 +335,124 @@ void madde7(const Mat& gri, const Mat& f) {
     printf("      kendi Canny              : %7.1f ms\n", sureOlc([&] { t = cannyKendi(f, 50, 150); }));
 }
 
+// ---------------------------------------------------------------- 7b) sentetik resimde sayisal dogruluk
+
+// kenar haritasini gercek kenarla karsilastirir: tolerans piksel icindeki eslesmeler dogru sayilir
+//   precision = tahmin edilen kenarlarin kacinin yakininda gercek kenar var
+//   recall    = gercek kenarlarin kacinin yakininda tahmin var
+struct Skor {
+    double precision, recall, f1;
+};
+
+Skor dogrulukOlc(const Mat& tahmin, const Mat& gercek, int tolerans) {
+    Mat k = getStructuringElement(MORPH_RECT, Size(2 * tolerans + 1, 2 * tolerans + 1));
+    Mat gercekGenis, tahminGenis;
+    dilate(gercek, gercekGenis, k);
+    dilate(tahmin, tahminGenis, k);
+    int nTahmin = countNonZero(tahmin), nGercek = countNonZero(gercek);
+    int dogruTahmin = countNonZero(tahmin & gercekGenis);
+    int bulunanGercek = countNonZero(gercek & tahminGenis);
+    Skor s;
+    s.precision = nTahmin ? (double)dogruTahmin / nTahmin : 0.0;
+    s.recall = nGercek ? (double)bulunanGercek / nGercek : 0.0;
+    s.f1 = (s.precision + s.recall) > 0 ? 2 * s.precision * s.recall / (s.precision + s.recall) : 0.0;
+    return s;
+}
+
+void madde7Dogruluk() {
+    const int tolerans = 2;           // eslestirme toleransi (piksel)
+    const double gradyanOran = 0.25;  // Prewitt/Sobel: esik = oran * en buyuk siddet
+    const double sifirGecisOran = 0.08;  // Laplacian/LoG: sifirGecis varsayilan orani
+    const float cannyDusuk = 50, cannyYuksek = 150;
+
+    // sentetik resim: duz zemin (50) uzerinde dikdortgen (200), daire (130) ve egik kalin cizgi (220)
+    Mat etiket(256, 256, CV_8U, Scalar(0));
+    rectangle(etiket, Point(30, 40), Point(110, 120), Scalar(1), FILLED);
+    circle(etiket, Point(180, 80), 38, Scalar(2), FILLED);
+    line(etiket, Point(40, 220), Point(220, 160), Scalar(3), 5);
+    Mat lut(1, 256, CV_8U, Scalar(0));
+    lut.at<uchar>(0, 0) = 50;
+    lut.at<uchar>(0, 1) = 200;
+    lut.at<uchar>(0, 2) = 130;
+    lut.at<uchar>(0, 3) = 220;
+    Mat temiz8;
+    LUT(etiket, lut, temiz8);
+
+    // gercek kenar: sekillerin sinirindaki ic piksel
+    Mat sekil = etiket > 0, ic, gercek;
+    erode(sekil, ic, getStructuringElement(MORPH_CROSS, Size(3, 3)));
+    gercek = sekil & ~ic;
+
+    // gurultulu surum: sigma = 20 Gauss gurultusu (sabit tohum), 0-255'e kirpilir
+    Mat gurultu(temiz8.size(), CV_32F), gurultulu8;
+    RNG rng(12345);
+    rng.fill(gurultu, RNG::NORMAL, 0, 20);
+    Mat t32;
+    temiz8.convertTo(t32, CV_32F);
+    cv::Mat(t32 + gurultu).convertTo(gurultulu8, CV_8U);  // saturate_cast ile kirpar
+
+    imwrite("sonuclar/m7_sentetik_temiz.png", temiz8);
+    imwrite("sonuclar/m7_sentetik_gurultulu.png", gurultulu8);
+    imwrite("sonuclar/m7_gercek_kenar.png", gercek);
+
+    struct Yontem {
+        string ad, dosya, esik;
+        function<Mat(const Mat&)> uygula;  // 8 bit resim -> ikili kenar haritasi
+    };
+    auto gradyanYontemi = [&](const Mat& kx, const Mat& ky) {
+        return [&, kx, ky](const Mat& r8) {
+            Mat f, g;
+            r8.convertTo(f, CV_32F);
+            g = gaussYumusat(f);
+            Mat m = buyukluk(filtreUygula(g, kx), filtreUygula(g, ky));
+            double mx;
+            minMaxLoc(m, nullptr, &mx);
+            return Mat(m > gradyanOran * mx);
+        };
+    };
+    vector<Yontem> yontemler = {
+        {"Prewitt", "prewitt", "0.25 x en buyuk siddet", gradyanYontemi(prewittX, prewittY)},
+        {"Sobel", "sobel", "0.25 x en buyuk siddet", gradyanYontemi(sobelX, sobelY)},
+        {"Laplacian", "laplacian", "sifir gecis, 0.08 x en buyuk |L|",
+         [&](const Mat& r8) {
+             Mat f;
+             r8.convertTo(f, CV_32F);
+             return sifirGecis(filtreUygula(gaussYumusat(f), laplace3), sifirGecisOran);
+         }},
+        {"LoG 7x7", "log", "sifir gecis, 0.08 x en buyuk |L|",
+         [&](const Mat& r8) {
+             Mat f;
+             r8.convertTo(f, CV_32F);
+             return sifirGecis(filtreUygula(f, logCekirdek(7, 1.0)), sifirGecisOran);
+         }},
+        {"OpenCV Canny", "canny_opencv", "50 / 150",
+         [&](const Mat& r8) {
+             Mat g, c;
+             GaussianBlur(r8, g, Size(5, 5), 1.4);
+             Canny(g, c, cannyDusuk, cannyYuksek, 3, true);
+             return c;
+         }},
+        {"Kendi Canny", "canny_kendi", "50 / 150",
+         [&](const Mat& r8) {
+             Mat f;
+             r8.convertTo(f, CV_32F);
+             return cannyKendi(f, cannyDusuk, cannyYuksek);
+         }},
+    };
+
+    printf("[7] sentetik resim (256x256) dogruluk, tolerans = %d piksel, gercek kenar = %d piksel\n", tolerans,
+           countNonZero(gercek));
+    printf("    %-13s %-33s | %-26s | %-26s\n", "yontem", "esik", "temiz (P / R / F1)", "gurultulu (P / R / F1)");
+    for (const Yontem& y : yontemler) {
+        Mat kt = y.uygula(temiz8), kg = y.uygula(gurultulu8);
+        imwrite("sonuclar/m7_dogruluk_" + y.dosya + "_temiz.png", kt);
+        imwrite("sonuclar/m7_dogruluk_" + y.dosya + "_gurultulu.png", kg);
+        Skor st = dogrulukOlc(kt, gercek, tolerans), sg = dogrulukOlc(kg, gercek, tolerans);
+        printf("    %-13s %-33s | %.3f / %.3f / %.3f      | %.3f / %.3f / %.3f\n", y.ad.c_str(), y.esik.c_str(),
+               st.precision, st.recall, st.f1, sg.precision, sg.recall, sg.f1);
+    }
+}
+
 int main() {
     filesystem::create_directories("sonuclar");
     Mat gri = imread("brick_gray.jpg", IMREAD_GRAYSCALE);
@@ -351,6 +469,7 @@ int main() {
     madde5(f);
     madde6(f);
     madde7(gri, f);
+    madde7Dogruluk();
 
     // turuncu tugla icin de Canny sonucu
     Mat f2;

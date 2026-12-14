@@ -30,11 +30,34 @@ Bütün denemeler `brick_gray.jpg` (800x600) üzerinde yapıldı. Sayılar progr
 
 | Yöntem | Süre (ms) |
 |---|---|
-| Prewitt (Gauss + x + y) | 25.2 |
-| Sobel (Gauss + x + y) | 23.2 |
-| Laplacian (Gauss + 3x3) | 17.5 |
-| LoG 7x7 | 22.0 |
-| OpenCV Canny | 3.5 |
-| Kendi Canny | 44.8 |
+| Prewitt (Gauss + x + y) | 8.8 |
+| Sobel (Gauss + x + y) | 10.3 |
+| Laplacian (Gauss + 3x3) | 6.8 |
+| LoG 7x7 | 10.6 |
+| OpenCV Canny | 0.8 |
+| Kendi Canny | 16.1 |
 
 OpenCV Canny en hızlısı, çünkü OpenCV'nin fonksiyonları optimize edilmiş; bizim filtreler basit iç içe döngüler. Kendi Canny'miz en yavaşı, çünkü Gauss, iki Sobel, NMS ve histerezisi sırayla yapıyor.
+
+## Sayısal doğruluk (madde 7)
+
+Gerçek kenarları bilinen bir test görüntüsü kullanıldı: 256x256 boyutunda, düz zemin (50) üzerinde dikdörtgen (200), daire (130) ve eğik kalın çizgi (220). Gerçek kenar haritası şekillerin sınır pikselleridir. Görüntünün bir temiz, bir de σ = 20 Gauss gürültülü sürümü denendi ([temiz](sonuclar/m7_sentetik_temiz.png), [gürültülü](sonuclar/m7_sentetik_gurultulu.png), [gerçek kenar](sonuclar/m7_gercek_kenar.png)).
+
+- Eşleştirme toleransı 2 piksel: tahmin edilen bir kenar pikselinin 2 piksel yakınında gerçek kenar varsa doğru sayılır (precision); gerçek bir kenar pikselinin 2 piksel yakınında tahmin varsa bulunmuş sayılır (recall). F1 ikisinin harmonik ortalamasıdır.
+- Eşikler: Prewitt ve Sobel için en büyük kenar şiddetinin 0.25 katı; Laplacian ve LoG için sıfır geçişi (en büyük |L| değerinin 0.08 katından büyük işaret değişimleri); OpenCV Canny ve kendi Canny için 50 / 150.
+
+| Yöntem | Eşik | Temiz (P / R / F1) | Gürültülü (P / R / F1) |
+|---|---|---|---|
+| Prewitt | 0.25 x en büyük şiddet | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| Sobel | 0.25 x en büyük şiddet | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| Laplacian | sıfır geçişi, 0.08 | 1.000 / 1.000 / 1.000 | 0.068 / 1.000 / 0.127 |
+| LoG 7x7 | sıfır geçişi, 0.08 | 0.878 / 1.000 / 0.935 | 0.073 / 1.000 / 0.136 |
+| OpenCV Canny | 50 / 150 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| Kendi Canny | 50 / 150 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+
+Yorum (yalnızca bu sentetik görüntüde ölçülen sayılara göre):
+
+- Temiz görüntüde Prewitt, Sobel ve iki Canny'nin hepsi F1 = 1.000 verdi; Laplacian da 1.000, LoG ise 0.935 aldı (precision 0.878: fazladan kenar piksellerinin bir kısmı gerçek kenarın 2 pikselinden uzağa düştü). Temiz görüntüde yöntemler arasında belirgin bir fark çıkmadı.
+- Gürültülü (σ = 20) görüntüde Prewitt, Sobel ve her iki Canny F1 = 1.000 ile bozulmadı. Bunların hepsi önce Gauss ile yumuşatıyor, sonra eşik uyguluyor; gürültünün gradyanı eşiğin altında kaldı. Bu görüntüde şekillerin kontrastı (80-170) gürültüden çok büyük olduğu için Canny'nin NMS ve histerezisinin ayrıca bir üstünlük sağladığı bu ölçümle gösterilemiyor.
+- Laplacian ve LoG gürültüde çöktü (F1 0.127 ve 0.136): recall 1.000 kaldı ama precision 0.07 civarına düştü. İkinci türev gürültüyü büyüttüğü ve sıfır geçişi her yerde küçük işaret değişimleri bulduğu için düz bölgelerde çok sayıda sahte kenar çıktı ([Laplacian gürültülü](sonuclar/m7_dogruluk_laplacian_gurultulu.png)).
+- Sonuç: gürültülü görüntüde birinci türev tabanlı yöntemler (Sobel, Prewitt, Canny) ikinci türev tabanlılardan çok daha güvenilir. Not: bu tek bir sentetik görüntü ve tek bir gürültü örneği, eşikler elle seçildi; farklı eşiklerle sayılar değişebilir.
